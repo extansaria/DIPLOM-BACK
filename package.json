@@ -1,0 +1,13 @@
+{
+  "name": "gydex-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node backend/api/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "pg": "^8.16.3"
+  }
+}

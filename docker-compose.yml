@@ -1,0 +1,41 @@
+services:
+  diploom-db:
+    image: postgres:15-alpine
+    container_name: diploom-db
+    environment:
+      POSTGRES_DB: diploom
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - diploom_db_data:/var/lib/postgresql/data
+      - ./backend/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d diploom"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  diploom-api:
+    build:
+      context: .
+      dockerfile: backend/api/Dockerfile
+    container_name: diploom-api
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgresql://postgres:postgres@diploom-db:5432/diploom
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-oss-120b:free}
+      SITE_URL: ${SITE_URL:-http://localhost:4173}
+      SITE_NAME: ${SITE_NAME:-GYDEX}
+    depends_on:
+      diploom-db:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    restart: unless-stopped
+
+volumes:
+  diploom_db_data:

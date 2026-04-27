@@ -1,49 +1,40 @@
-# GYDEX — дипломный проект
+# GYDEX — backend
 
-Интерактивный справочник упражнений для фитнеса и бодибилдинга.
+REST API на **Node.js** (**Express** + **PostgreSQL**): поиск упражнений, AI-чат через OpenRouter, health-check.
 
-## Выполнено по ТЗ
-
-- React + JavaScript (без TypeScript).
-- Корневой `index.html`.
-- Все CSS стили размещены только внутри `index.html`.
-- Фронтенд расположен в `frontend`.
-- Backend / Supabase расположен в `backend`.
-- Реализован рабочий макет с разделами:
-  - Главная
-  - Каталог упражнений
-  - Блог
-  - Отзывы
-  - Поиск
-  - Моя тренировка
-- Личный кабинет реализован только как модальное окно.
-- Карточка упражнения реализована только как модальное окно.
-- На главной добавлена интерактивная анатомическая схема мышц (вид спереди и сзади).
+Дополнительно в репозитории лежит черновая схема **Supabase** (`backend/supabase/*.sql`) — не обязательна для текущего Docker-стека с Postgres.
 
 ## Структура
 
-- `index.html`
-- `frontend/`
-  - `src/components`
-  - `src/pages`
-  - `src/assets`
-  - `src/data`
-  - `src/utils`
-  - `src/App.js`
-  - `src/main.js`
-- `backend/`
-  - `supabase/schema.sql`
-  - `supabase/policies.sql`
-  - `supabase/seed.sql`
-  - `supabase/README.md`
-  - `supabase/.env.example`
+- `backend/api/server.js` — приложение Express.
+- `backend/api/Dockerfile` — образ API (контекст сборки — корень репозитория).
+- `backend/postgres/init.sql` — начальная схема и данные для Postgres (подключается в контейнер БД).
+- `backend/supabase/` — SQL для альтернативного варианта с Supabase (схема, политики, seed).
 
-## Как запустить
+## Запуск через Docker
 
-Откройте `index.html` в браузере.  
-Для полноценной работы через модульные импорты рекомендуется запускать через локальный сервер (например, Live Server).
+Из корня репозитория:
 
-## Данные
+```bash
+docker compose up -d --build
+```
 
-Сейчас используются mock-данные в `frontend/src/data/mockData.js`.  
-Проектная структура готова для подключения реальных данных из Supabase.
+- API: [http://localhost:3001](http://localhost:3001) — например `GET /api/health`.
+- Postgres: `localhost:5432`, БД `diploom`, пользователь/пароль `postgres`/`postgres`.
+
+Переменная `OPENROUTER_API_KEY` нужна для `POST /api/ai/chat`. Задайте её в `.env` рядом с `docker-compose.yml` или в окружении перед `docker compose up`.
+
+## Локальный запуск без Docker
+
+1. Поднимите Postgres и выполните `backend/postgres/init.sql` (или используйте только Docker для БД).
+2. `cp .env.example .env` и задайте `DATABASE_URL`, при необходимости `OPENROUTER_API_KEY`.
+3. `npm install` и `npm start`.
+
+## NPM
+
+```bash
+npm install
+npm start
+```
+
+Корневой `package.json` содержит только зависимости API.
