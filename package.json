@@ -1,13 +1,21 @@
 {
-  "name": "gydex-api",
+  "name": "gydex-front",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node backend/api/server.js"
+    "build": "esbuild frontend/src/main.tsx --bundle --outfile=bundle.js --format=esm --jsx=automatic"
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^5.1.0",
-    "pg": "^8.16.3"
+    "express": "^4.21.2",
+    "pg": "^8.13.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "esbuild": "0.25.0",
+    "typescript": "5.6.3"
   }
 }

@@ -1,7 +1,18 @@
+name: diplom2
+
 services:
+  diploom-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "5180:80"
+    depends_on:
+      - diploom-api
+    restart: unless-stopped
+
   diploom-db:
     image: postgres:15-alpine
-    container_name: diploom-db
     environment:
       POSTGRES_DB: diploom
       POSTGRES_USER: postgres
@@ -22,13 +33,12 @@ services:
     build:
       context: .
       dockerfile: backend/api/Dockerfile
-    container_name: diploom-api
     environment:
       PORT: 3001
       DATABASE_URL: postgresql://postgres:postgres@diploom-db:5432/diploom
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-oss-120b:free}
-      SITE_URL: ${SITE_URL:-http://localhost:4173}
+      SITE_URL: ${SITE_URL:-http://localhost:5180}
       SITE_NAME: ${SITE_NAME:-GYDEX}
     depends_on:
       diploom-db:

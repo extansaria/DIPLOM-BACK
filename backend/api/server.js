@@ -8,7 +8,7 @@ const PORT = Number(process.env.PORT || 3001);
 const DATABASE_URL = process.env.DATABASE_URL;
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
 const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || "openai/gpt-oss-120b:free";
-const SITE_URL = process.env.SITE_URL || "http://localhost:4173";
+const SITE_URL = process.env.SITE_URL || "http://localhost:5180";
 const SITE_NAME = process.env.SITE_NAME || "GYDEX";
 
 if (!DATABASE_URL) {
@@ -66,41 +66,138 @@ function normalizeUserText(input) {
     .trim();
 }
 
-const SEMANTIC_HINT_RULES = [
-  { re: /(спин|поясниц|трап|широч|крыл)/, slugs: ["back", "lats", "trapezius", "lower-back"] },
-  { re: /(груд|жим|пек)/, slugs: ["chest", "pectoralis-major", "upper-chest", "lower-chest"] },
-  { re: /(плеч|дельт)/, slugs: ["shoulders", "front-delt", "middle-delt", "rear-delt"] },
-  { re: /(рук|бицеп|трицеп|предплеч|брах|банк)/, slugs: ["arms", "biceps", "triceps", "forearms", "brachialis"] },
-  { re: /(ног|квад|бедр|икр|ягод|ягодиц|поп|булк)/, slugs: ["legs", "quadriceps", "hamstrings", "calves", "glutes"] },
-  { re: /(кор|пресс|живот|кос|тал)/, slugs: ["core", "obliques"] }
-];
+const TYPO_FIXES = {
+  пррес: "пресс",
+  прсс: "пресс",
+  грудьь: "грудь",
+  груть: "грудь",
+  бицупс: "бицепс",
+  жимлежа: "жим лежа",
+  жимлёжа: "жим лежа"
+};
 
-const SEMANTIC_QUERY_EXPANSIONS = [
-  { re: /\bпоп[ауеыи]?\b|\bягодиц\w*\b|\bягод\w*\b/, terms: ["ягодицы", "ягодичный", "hip thrust", "ягодичный мост"] },
-  { re: /\bбанк\w*\b|\bбицух\w*\b/, terms: ["бицепс", "сгибание рук"] },
-  { re: /\bкрыл\w*\b/, terms: ["широчайшая", "спина"] },
-  { re: /\bпресс\b|\bживот\w*\b/, terms: ["кор", "планка"] },
-  { re: /\bплечи?\b|\bдельт\w*\b/, terms: ["передняя дельта", "средняя дельта", "задняя дельта"] }
-];
+const COLLOQUIAL_ALIASES = {
+  бабочка: "pec deck",
+  "бабочка тренажер": "pec deck",
+  "тяга блока": "тяга верхнего блока",
+  "жим лежа": "жим штанги лежа",
+  трапеция: "трапеции",
+  трапецию: "трапеции",
+  трапы: "трапеции",
+  дельт: "дельты",
+  ягод: "ягодицы",
+  рук: "руки",
+  прсс: "пресс"
+};
+
+function withTypoFixes(queryText) {
+  const words = normalizeUserText(queryText).split(" ").filter(Boolean);
+  const fixed = words.map((w) => TYPO_FIXES[w] || w);
+  return fixed.join(" ").trim();
+}
+
+function expandQueryVariants(queryText) {
+  const base = withTypoFixes(queryText);
+  const variants = new Set([base]);
+  Object.entries(COLLOQUIAL_ALIASES).forEach(([from, to]) => {
+    if (base.includes(from)) {
+      variants.add(base.replace(from, to));
+      variants.add(to);
+    }
+  });
+  const words = base.split(" ").filter(Boolean);
+  words.forEach((w) => {
+    if (w.length >= 4) variants.add(w);
+  });
+  return Array.from(variants).filter(Boolean);
+}
+
+function rankRowByQuery(row, normalizedQueries) {
+  const title = normalizeUserText(row.title);
+  const muscle = normalizeUserText(row.muscle_group_name);
+  const body = normalizeUserText(row.body_part_name);
+  const all = `${title} ${muscle} ${body}`;
+  let best = 999;
+  normalizedQueries.forEach((q, idx) => {
+    if (!q) return;
+    // Priority: exact > typo-fixed/alias-expanded > partial/semantic
+    if (title === q || muscle === q || body === q) best = Math.min(best, idx * 10);
+    else if (title.includes(q) || muscle.includes(q) || body.includes(q)) best = Math.min(best, idx * 10 + 1);
+    else if (q.length >= 4 && all.includes(q.slice(0, Math.max(3, q.length - 1)))) best = Math.min(best, idx * 10 + 2);
+  });
+  return best;
+}
+
+function hasSpecificMuscleIntent(queryText) {
+  const q = normalizeUserText(queryText);
+  const markers = [
+    "трап",
+    "спин",
+    "груд",
+    "плеч",
+    "бицеп",
+    "трицеп",
+    "пресс",
+    "ягод",
+    "икр",
+    "предплеч",
+    "шея",
+    "рук"
+  ];
+  return markers.some((m) => q.includes(m));
+}
+
+function isShowAllExercisesIntent(queryText) {
+  const q = normalizeUserText(queryText);
+  if (!q) return false;
+  const asksAll = q.includes("все упражнения") || q.includes("все упражнение");
+  const asksDb = q.includes("в базе") || q.includes("из базы") || q.includes("из бд") || q.includes("база");
+  return asksAll || (asksDb && q.includes("упраж"));
+}
+
+function wantsAdditionalVariants(queryText) {
+  const q = normalizeUserText(queryText);
+  if (!q) return false;
+  return (
+    q.includes("еще") ||
+    q.includes("ещё") ||
+    q.includes("дополн") ||
+    q.includes("добав") ||
+    q.includes("докин") ||
+    q.includes("из интернета") ||
+    q.includes("внешн")
+  );
+}
+
+function extractCoreExerciseQuery(queryText) {
+  const q = normalizeUserText(queryText);
+  if (!q) return q;
+  const coreAliases = [
+    ["рук", "руки"],
+    ["бицеп", "бицепс"],
+    ["трицеп", "трицепс"],
+    ["предплеч", "предплечья"],
+    ["спин", "спина"],
+    ["груд", "грудь"],
+    ["ног", "ноги"],
+    ["икр", "икры"],
+    ["ягод", "ягодицы"],
+    ["плеч", "плечи"],
+    ["трап", "трапеции"],
+    ["пресс", "пресс"],
+    ["кор", "пресс"],
+    ["шея", "шея"],
+    ["разминк", "разминка"],
+    ["похуд", "похудение"]
+  ];
+  const hit = coreAliases.find(([needle]) => q.includes(needle));
+  if (hit) return hit[1];
+  return q;
+}
 
 async function searchExercises(queryText) {
-  const normalized = normalizeUserText(queryText);
-  const queryTerms = new Set([normalized]);
-  const slugHints = [];
-  const pushHint = (slug) => {
-    if (!slugHints.includes(slug)) slugHints.push(slug);
-  };
-
-  SEMANTIC_HINT_RULES.forEach((rule) => {
-    if (rule.re.test(normalized)) {
-      rule.slugs.forEach(pushHint);
-    }
-  });
-  SEMANTIC_QUERY_EXPANSIONS.forEach((rule) => {
-    if (rule.re.test(normalized)) {
-      rule.terms.forEach((term) => queryTerms.add(term));
-    }
-  });
+  const variants = expandQueryVariants(queryText).map(normalizeUserText).filter(Boolean);
+  if (!variants.length) return [];
 
   const sql = `
     select
@@ -118,24 +215,40 @@ async function searchExercises(queryText) {
     from exercises e
     join muscle_groups mg on mg.id = e.muscle_group_id
     join body_parts bp on bp.id = mg.body_part_id
-    where
-      e.title ilike $1
-      or e.short_description ilike $1
-      or e.technique ilike $1
-      or e.common_mistakes ilike $1
-      or coalesce(e.equipment, '') ilike $1
-      or mg.name ilike $1
-      or mg.slug ilike $1
-      or bp.name ilike $1
-      or bp.slug ilike $1
-      or mg.slug = any($2::text[])
-      or bp.slug = any($2::text[])
     order by e.title asc
-    limit 8
   `;
-  const searchText = [...queryTerms].join(" ");
-  const like = `%${searchText}%`;
-  const { rows } = await pool.query(sql, [like, slugHints]);
+  const { rows } = await pool.query(sql);
+  const scored = rows
+    .map((row) => ({ row, score: rankRowByQuery(row, variants) }))
+    .filter((x) => x.score < 999)
+    .sort((a, b) => a.score - b.score || a.row.title.localeCompare(b.row.title, "ru"));
+
+  if (scored.length) return scored.slice(0, 8).map((x) => x.row);
+  if (hasSpecificMuscleIntent(queryText)) return [];
+  // Never return empty when query likely means a body part or exercise intent.
+  return rows.slice(0, 8);
+}
+
+async function listAllExercisesFromDb() {
+  const sql = `
+    select
+      e.id,
+      e.slug,
+      e.title,
+      e.short_description,
+      e.technique,
+      e.common_mistakes,
+      e.equipment,
+      mg.slug as muscle_group_slug,
+      mg.name as muscle_group_name,
+      bp.slug as body_part_slug,
+      bp.name as body_part_name
+    from exercises e
+    join muscle_groups mg on mg.id = e.muscle_group_id
+    join body_parts bp on bp.id = mg.body_part_id
+    order by bp.name asc, mg.name asc, e.title asc
+  `;
+  const { rows } = await pool.query(sql);
   return rows;
 }
 
@@ -153,78 +266,167 @@ function formatExerciseList(rows) {
     .join("\n\n");
 }
 
-async function callOpenRouter(userQuery, dbRows) {
+function formatDbBlocks(rows) {
+  if (!rows.length) return "В локальной базе пока нет упражнений.";
+  return rows
+    .map(
+      (r, idx) =>
+        `${idx + 1}) ${r.title}\n` +
+        `Почему подходит: ${r.short_description || `упражнение из локальной базы (${r.body_part_name} -> ${r.muscle_group_name}).`}\n` +
+        `Подсказка по технике: ${r.technique || "соблюдайте контролируемую технику и комфортную амплитуду."}`
+    )
+    .join("\n\n");
+}
+
+async function callOpenRouterMessages(messages) {
   if (!OPENROUTER_API_KEY) {
-    return (
-      "OpenRouter API ключ не задан. Ниже релевантные упражнения из базы:\n\n" +
-      formatExerciseList(dbRows)
-    );
+    return "OpenRouter API ключ не задан.";
   }
 
-  const systemPrompt =
-    "Ты фитнес-ассистент приложения GYDEX. Общайся как живой доброжелательный человек: естественно, вежливо, по-русски, без канцелярита. " +
-    "Умей распознавать бытовые обращения к тебе (например: 'привет', 'эй', 'слушай', 'помощник', 'агент', 'пока', 'спасибо'). " +
-    "Если пользователь просто поздоровался — кратко поздоровайся в ответ и предложи помощь по тренировкам. " +
-    "Если пользователь прощается — кратко попрощайся по-человечески. " +
-    "Если запрос не про фитнес, вежливо уточни, чем помочь по тренировкам/упражнениям. " +
-    "Сначала используй упражнения из локальной базы данных, но можешь дополнять ответ общими фитнес-знаниями. " +
-    "Если в базе мало данных, дай полезные альтернативы и рекомендации. " +
-    "Пиши только простым текстом: короткие абзацы и списки. Не используй markdown-таблицы, символы таблиц (|, ---) и любые табличные форматы. " +
-    "Тон: дружелюбно, кратко, по делу.";
+  const callOnce = async (model, timeoutMs) => {
+    const ac = new AbortController();
+    const timeoutId = setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+          "HTTP-Referer": SITE_URL,
+          "X-Title": SITE_NAME
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: 0.4
+        }),
+        signal: ac.signal
+      });
 
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`OpenRouter error ${response.status}: ${errText}`);
+      }
+
+      const data = await response.json();
+      return data?.choices?.[0]?.message?.content?.trim() || "";
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  try {
+    const errors = [];
+    let answer = await callOnce(OPENROUTER_MODEL, 30000).catch((err) => {
+      errors.push(`[primary-30s] ${String(err?.message || err)}`);
+      return "";
+    });
+    if (!answer) {
+      answer = await callOnce(OPENROUTER_MODEL, 45000).catch((err) => {
+        errors.push(`[primary-45s] ${String(err?.message || err)}`);
+        return "";
+      });
+    }
+    if (!answer) {
+      answer = await callOnce("openrouter/auto", 45000).catch((err) => {
+        errors.push(`[auto-45s] ${String(err?.message || err)}`);
+        return "";
+      });
+    }
+    if (answer) return answer;
+    if (errors.length) {
+      // eslint-disable-next-line no-console
+      console.error("OpenRouter attempts failed:", errors.join(" | "));
+    }
+    throw new Error("Empty OpenRouter response");
+  } catch {
+    return "Временная проблема с ответом модели. Попробуйте повторить запрос через 10-20 секунд.";
+  }
+}
+
+async function callOpenRouterDbStrict(userQuery, dbRows) {
+  if (!OPENROUTER_API_KEY) {
+    return "OpenRouter API ключ не задан.";
+  }
+  if (!dbRows.length) {
+    const core = extractCoreExerciseQuery(userQuery);
+    return `В текущей базе пока нет упражнений по запросу "${core}". Могу предложить близкие варианты или добавить внешние, если нужно.`;
+  }
+  const systemPrompt =
+    "Ты AI-ассистент GYDEX. Отвечай на русском, дружелюбно и понятно. " +
+    "Ниже передан список упражнений из локальной базы — используй только его. " +
+    "Названия упражнений копируй строго без изменений. " +
+    "Для каждого упражнения дай осмысленные и логичные поля: 'Почему подходит' (польза/цель), 'Подсказка по технике' (краткая техника). " +
+    "Никогда не подменяй 'Почему подходит' на схему подходов/повторений. " +
+    "Формат строго:\n" +
+    "1) Название упражнения\nПочему подходит: ...\nПодсказка по технике: ...\n\n" +
+    "Не используй таблицы и лишние заголовки.";
   const userPrompt =
     `Запрос пользователя: ${userQuery}\n\n` +
-    `Упражнения из БД:\n${dbRows.length ? formatExerciseList(dbRows) : "Нет релевантных упражнений в локальной БД"}\n\n` +
-    "Если в сообщении только приветствие/прощание — ответь по-человечески в 1-2 фразах без списка упражнений.\n" +
-    "Во всех остальных случаях сформируй ответ строго в формате:\n" +
-    "1) Название упражнения\nПочему подходит: ...\nПодсказка по технике: ...\n\n" +
-    "Сделай 2-5 упражнений. Сначала укажи варианты из локальной БД (если есть), потом можно добавить внешние варианты. Без таблиц.";
-
-  const ac = new AbortController();
-  const timeoutId = setTimeout(() => ac.abort(), 25000);
-  try {
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-        "HTTP-Referer": SITE_URL,
-        "X-Title": SITE_NAME
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_MODEL,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ],
-        temperature: 0.4
-      }),
-      signal: ac.signal
-    });
-
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`OpenRouter error ${response.status}: ${errText}`);
-    }
-
-    const data = await response.json();
-    return data?.choices?.[0]?.message?.content?.trim() || "Не удалось получить ответ от модели.";
-  } catch {
-    if (dbRows.length) {
-      return (
-        "1) " + dbRows[0].title + "\n" +
-        "Почему подходит: это релевантное упражнение из вашей базы под текущий запрос.\n" +
-        "Подсказка по технике: выполняйте движение в контролируемой амплитуде без рывков."
-      );
-    }
-    return (
-      "1) Уточните цель\n" +
-      "Почему подходит: я не получил ответ от внешней модели вовремя.\n" +
-      "Подсказка по технике: укажите мышечную группу или цель (например: грудь, спина, похудение), и я подберу точнее."
-    );
-  } finally {
-    clearTimeout(timeoutId);
+    `Упражнения из локальной БД:\n${formatExerciseList(dbRows)}\n\n` +
+    "Сделай ответ только по этому списку и перечисли все упражнения из списка.";
+  const generated = await callOpenRouterMessages([
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ]);
+  if (!generated || generated.startsWith("Временная проблема")) {
+    return formatDbBlocks(dbRows);
   }
+  return generated;
+}
+
+async function buildAdditionalVariantsFromModel(userQuery, startIndex) {
+  const systemPrompt =
+    "Ты фитнес-ассистент. Дай только дополнительные варианты упражнений (не из локальной БД), если это уместно. " +
+    "Формат строго:\n1) Название\nПочему подходит: ...\nПодсказка по технике: ...\n\n" +
+    "Без таблиц, без лишнего текста.";
+  const userPrompt =
+    `Запрос: ${userQuery}\n` +
+    "Дай 2-3 варианта, нумерацию начинай с 1.";
+  const raw = await callOpenRouterMessages([
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ]);
+  if (!raw || raw.startsWith("Временная проблема")) return "";
+  return String(raw).replace(/(^|\n)\s*(\d+)[.)]\s/g, (_m, p1, p2) => `${p1}${startIndex + Number(p2) - 1}) `);
+}
+
+async function callOpenRouterGeneralChat(userQuery) {
+  const systemPrompt =
+    "Ты дружелюбный AI-ассистент GYDEX. Отвечай естественно и по-человечески на русском. " +
+    "Вчитывайся в каждое слово запроса и учитывай контекст фразы целиком. " +
+    "Поддерживай обычный разговор, а если тема про тренировки — помогай советом без категоричности и без выдуманных медицинских утверждений. " +
+    "Не используй таблицы. Тон: теплый, живой, краткий.";
+  return callOpenRouterMessages([
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userQuery }
+  ]);
+}
+
+function isExerciseRequest(queryText) {
+  const q = withTypoFixes(queryText);
+  if (!q) return false;
+  const expanded = expandQueryVariants(q).join(" ");
+  const hints = [
+    "упраж",
+    "трениров",
+    "рук",
+    "трап",
+    "спина",
+    "груд",
+    "ног",
+    "плеч",
+    "жим",
+    "тяга",
+    "бицеп",
+    "трицеп",
+    "пресс",
+    "ягод",
+    "похуд",
+    "набор массы",
+    "разминк"
+  ];
+  return hints.some((h) => expanded.includes(h));
 }
 
 app.post("/api/ai/chat", async (req, res) => {
@@ -234,8 +436,19 @@ app.post("/api/ai/chat", async (req, res) => {
       return res.status(400).json({ error: "message is required" });
     }
 
-    const rows = await searchExercises(message);
-    const aiText = await callOpenRouter(message, rows);
+    const showAllIntent = isShowAllExercisesIntent(message);
+    const isExercise = isExerciseRequest(message) || showAllIntent;
+    const rows = isExercise
+      ? showAllIntent
+        ? await listAllExercisesFromDb()
+        : await searchExercises(extractCoreExerciseQuery(message))
+      : [];
+
+    let aiText = isExercise ? await callOpenRouterDbStrict(message, rows) : await callOpenRouterGeneralChat(message);
+    if (isExercise && rows.length && wantsAdditionalVariants(message)) {
+      const extra = await buildAdditionalVariantsFromModel(message, rows.length + 1);
+      if (extra) aiText = `${aiText}\n\n${extra}`;
+    }
 
     return res.json({
       answer: aiText,

@@ -1,7 +1,9 @@
 .git
 node_modules
 **/node_modules
-.env
-*.log
+bundle.js
+dist
+build
 .DS_Store
 Thumbs.db
+*.log
