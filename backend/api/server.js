@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import pg from "pg";
+import { ensureAuthTables, registerAuthRoutes } from "./auth.js";
 
 const { Pool } = pg;
 
@@ -22,6 +23,9 @@ const pool = new Pool({
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
+
+await ensureAuthTables(pool);
+registerAuthRoutes(app, pool);
 
 app.get("/api/health", async (_req, res) => {
   try {

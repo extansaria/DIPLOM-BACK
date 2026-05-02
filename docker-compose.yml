@@ -1,6 +1,7 @@
 name: diplom2
 
 services:
+  # После правок index.html или frontend/src: docker compose build --no-cache diploom-web && docker compose up -d diploom-web
   diploom-web:
     build:
       context: .
@@ -22,6 +23,7 @@ services:
     volumes:
       - diploom_db_data:/var/lib/postgresql/data
       - ./backend/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./backend/postgres/02-users-auth.sql:/docker-entrypoint-initdb.d/02-users-auth.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d diploom"]
       interval: 5s
@@ -40,6 +42,12 @@ services:
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-oss-120b:free}
       SITE_URL: ${SITE_URL:-http://localhost:5180}
       SITE_NAME: ${SITE_NAME:-GYDEX}
+      JWT_SECRET: ${JWT_SECRET:-gydex-dev-jwt-secret-change-in-production}
+      USER_FIELD_ENCRYPTION_KEY: ${USER_FIELD_ENCRYPTION_KEY:-}
+      # 1 = в ответе forgot-password вернуть resetToken (удобно для диплома без SMTP). В продакшене задайте 0.
+      PASSWORD_RESET_RETURN_TOKEN: ${PASSWORD_RESET_RETURN_TOKEN:-1}
+      # OAuth 2.0 Web client ID из Google Cloud Console (экран входа → проверка ID token на сервере).
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     depends_on:
       diploom-db:
         condition: service_healthy
