@@ -20,7 +20,7 @@ docker compose up -d --build
 ```
 
 - API: [http://localhost:3001](http://localhost:3001) — например `GET /api/health`.
-- Postgres: `localhost:5432`, БД `diploom`, пользователь/пароль `postgres`/`postgres`.
+- Postgres: `localhost:5181`, БД `diploom`, пользователь/пароль `postgres`/`postgres`.
 
 Переменная `OPENROUTER_API_KEY` нужна для `POST /api/ai/chat`. Задайте её в `.env` рядом с `docker-compose.yml` или в окружении перед `docker compose up`.
 

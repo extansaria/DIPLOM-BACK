@@ -2,6 +2,8 @@ name: diplom2
 
 services:
   # После правок index.html или frontend/src: docker compose build --no-cache diploom-web && docker compose up -d diploom-web
+  # Фронт + прокси API: с хоста открыт только 5180 → nginx отдаёт SPA и проксирует /api на diploom-api.
+  # Cloud Pub достаточно туннелить 5180; отдельно 3001 публиковать не нужно.
   diploom-web:
     build:
       context: .
@@ -19,7 +21,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "5181:5432"
     volumes:
       - diploom_db_data:/var/lib/postgresql/data
       - ./backend/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -47,12 +49,13 @@ services:
       # 1 = в ответе forgot-password вернуть resetToken (удобно для диплома без SMTP). В продакшене задайте 0.
       PASSWORD_RESET_RETURN_TOKEN: ${PASSWORD_RESET_RETURN_TOKEN:-1}
       # OAuth 2.0 Web client ID из Google Cloud Console (экран входа → проверка ID token на сервере).
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      # Fallback на публичный OAuth Web Client ID, чтобы Google-вход работал даже без .env на удаленном хосте.
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-504649785684-r9n6q2d0dping4r5jq3mrhdfekdooppu.apps.googleusercontent.com}
     depends_on:
       diploom-db:
         condition: service_healthy
-    ports:
-      - "3001:3001"
+    # Порт 3001 не пробрасываем на хост: доступ к API только из сети compose (nginx → /api).
+    # Прямой доступ с ПК при отладке: временно добавьте "3001:3001" или используйте http://localhost:5180/api/...
     restart: unless-stopped
 
 volumes:

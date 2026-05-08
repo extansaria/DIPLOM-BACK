@@ -407,6 +407,154 @@ async function callOpenRouterGeneralChat(userQuery) {
   ]);
 }
 
+function parseProgramPayload(raw) {
+  const payload = raw && typeof raw === "object" ? raw : {};
+  const sex = String(payload.sex || "male") === "female" ? "female" : "male";
+  const age = Number(payload.age || 0);
+  const heightCm = Number(payload.heightCm || 0);
+  const weightKg = Number(payload.weightKg || 0);
+  const trainingPlace = String(payload.trainingPlace || "gym") === "home" ? "home" : "gym";
+  const goal = String(payload.goal || "").trim();
+  const levelRaw = String(payload.level || "beginner");
+  const level = ["beginner", "intermediate", "advanced"].includes(levelRaw) ? levelRaw : "beginner";
+  const daysPerWeek = Math.max(1, Math.min(7, Number(payload.daysPerWeek || 3)));
+  const limitations = String(payload.limitations || "").trim();
+  return { sex, age, heightCm, weightKg, trainingPlace, goal, level, daysPerWeek, limitations };
+}
+
+function isHomeFriendlyExercise(row) {
+  const eq = normalizeUserText(row.equipment || "");
+  if (!eq) return true;
+  const hardGymMarkers = ["тренажер", "блок", "машин", "эллипс", "дорожк", "велотренаж", "смит"];
+  return !hardGymMarkers.some((m) => eq.includes(m));
+}
+
+function scoreExerciseByGoal(row, goalText) {
+  const goal = normalizeUserText(goalText);
+  if (!goal) return 0;
+  const title = normalizeUserText(row.title);
+  const mg = normalizeUserText(row.muscle_group_name);
+  const bp = normalizeUserText(row.body_part_name);
+  const all = `${title} ${mg} ${bp}`;
+  let score = 0;
+
+  if (goal.includes("похуд") || goal.includes("жир")) {
+    if (all.includes("кардио")) score += 4;
+    if (all.includes("пресс")) score += 2;
+    if (all.includes("ног")) score += 2;
+    if (all.includes("ягод")) score += 2;
+  }
+  if (goal.includes("мас") || goal.includes("набор") || goal.includes("сил")) {
+    if (all.includes("жим")) score += 3;
+    if (all.includes("тяг")) score += 3;
+    if (all.includes("присед")) score += 3;
+    if (all.includes("ног")) score += 2;
+    if (all.includes("спин")) score += 2;
+  }
+  if (goal.includes("осанк") || goal.includes("спин")) {
+    if (all.includes("спин")) score += 4;
+    if (all.includes("трап")) score += 2;
+    if (all.includes("кор") || all.includes("пресс")) score += 2;
+  }
+  if (goal.includes("дом")) {
+    const eq = normalizeUserText(row.equipment || "");
+    if (eq.includes("собственн") || eq.includes("вес тела") || eq.includes("гантел") || eq.includes("гир")) score += 2;
+  }
+  return score;
+}
+
+function hashText(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function seededShuffle(items, seedText) {
+  const arr = [...items];
+  let seed = hashText(seedText || "gydex");
+  function rnd() {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return Math.abs(seed) / 0x7fffffff;
+  }
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rnd() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function buildDeterministicWeeklyPlan(rows, daysPerWeek) {
+  const days = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+  const plan = Object.fromEntries(days.map((d) => [d, []]));
+  const trainingDays = days.slice(0, daysPerWeek);
+  const perDay = 5;
+  let cursor = 0;
+  for (const day of trainingDays) {
+    const picks = [];
+    const seen = new Set();
+    while (picks.length < perDay && cursor < rows.length * 2) {
+      const row = rows[cursor % rows.length];
+      cursor += 1;
+      if (!row) break;
+      if (seen.has(row.slug)) continue;
+      seen.add(row.slug);
+      picks.push(row);
+    }
+    plan[day] = picks;
+  }
+  return plan;
+}
+
+function formatWeeklyPlanText(planByDayRows) {
+  const days = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+  const lines = [];
+  for (const day of days) {
+    lines.push(`${day}:`);
+    const rows = planByDayRows[day] || [];
+    if (!rows.length) {
+      lines.push("Отдых");
+      lines.push("");
+      continue;
+    }
+    rows.forEach((r, idx) => {
+      lines.push(`${idx + 1}) ${r.title}`);
+    });
+    lines.push("");
+  }
+  return lines.join("\n").trim();
+}
+
+async function buildWeeklyProgramByModel(profile, rows) {
+  const days = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+  const trainDaysHint = days
+    .map((d, idx) => `${d}: ${idx < profile.daysPerWeek ? "тренировка" : "отдых"}`)
+    .join("; ");
+  const systemPrompt =
+    "Ты фитнес-методист GYDEX. Составь недельный план тренировок строго из переданного списка упражнений. " +
+    "Не придумывай новые упражнения. Учитывай анкету пользователя (цель, уровень, место тренировок, ограничения). " +
+    "Формат строго:\n" +
+    "Понедельник:\n1) Название упражнения\n2) ...\n" +
+    "Вторник:\nОтдых\n" +
+    "...\n" +
+    "Воскресенье:\n...\n" +
+    "Без таблиц, без лишних комментариев.";
+  const userPrompt =
+    `Анкета: пол=${profile.sex}, возраст=${profile.age}, рост=${profile.heightCm}, вес=${profile.weightKg}, место=${profile.trainingPlace}, уровень=${profile.level}, тренировок в неделю=${profile.daysPerWeek}, цель=${profile.goal}, ограничения=${profile.limitations || "нет"}.\n` +
+    `Распределение дней: ${trainDaysHint}\n\n` +
+    `Доступные упражнения:\n${formatExerciseList(rows)}\n\n` +
+    "Сделай практичный план на 7 дней по указанному формату.";
+
+  return callOpenRouterMessages([
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt }
+  ]);
+}
+
 function isExerciseRequest(queryText) {
   const q = withTypoFixes(queryText);
   if (!q) return false;
@@ -457,6 +605,47 @@ app.post("/api/ai/chat", async (req, res) => {
     return res.json({
       answer: aiText,
       matches: rows.map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        title: r.title,
+        bodyPartSlug: r.body_part_slug,
+        bodyPart: r.body_part_name,
+        muscleGroupSlug: r.muscle_group_slug,
+        muscleGroup: r.muscle_group_name
+      }))
+    });
+  } catch (error) {
+    return res.status(500).json({ error: String(error?.message || error) });
+  }
+});
+
+app.post("/api/ai/program", async (req, res) => {
+  try {
+    const profile = parseProgramPayload(req.body || {});
+    if (!profile.goal) return res.status(400).json({ error: "goal is required" });
+
+    const allRows = await listAllExercisesFromDb();
+    let candidates = profile.trainingPlace === "home" ? allRows.filter(isHomeFriendlyExercise) : allRows;
+    if (!candidates.length) candidates = allRows;
+
+    const scored = candidates
+      .map((r) => ({ row: r, score: scoreExerciseByGoal(r, profile.goal) }))
+      .sort((a, b) => b.score - a.score || a.row.title.localeCompare(b.row.title, "ru"))
+      .map((x) => x.row);
+
+    const seedText = `${profile.sex}|${profile.age}|${profile.heightCm}|${profile.weightKg}|${profile.trainingPlace}|${profile.level}|${profile.goal}|${profile.limitations}`;
+    const shuffled = seededShuffle(scored, seedText);
+    const shortList = shuffled.slice(0, Math.min(36, Math.max(18, profile.daysPerWeek * 6)));
+
+    let answer = await buildWeeklyProgramByModel(profile, shortList);
+    if (!answer || answer.startsWith("Временная проблема")) {
+      const fallback = buildDeterministicWeeklyPlan(shortList, profile.daysPerWeek);
+      answer = formatWeeklyPlanText(fallback);
+    }
+
+    return res.json({
+      answer,
+      matches: shortList.map((r) => ({
         id: r.id,
         slug: r.slug,
         title: r.title,
